@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Heartbeat rPPG</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #111;
+      color: #eee;
+      font-family: monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 16px;
+      gap: 12px;
+    }
+    h1 { font-size: 1.2rem; letter-spacing: 2px; color: #0f0; }
+    #video-wrap {
+      position: relative;
+      width: 640px;
+      height: 480px;
+      background: #000;
+    }
+    #cam { display: none; }
+    #overlay {
+      width: 640px;
+      height: 480px;
+      display: block;
+    }
+    #bpm-display {
+      font-size: 2rem;
+      color: #0f0;
+      min-width: 200px;
+      text-align: center;
+    }
+    #controls { display: flex; gap: 12px; align-items: center; }
+    button {
+      padding: 8px 20px;
+      background: #0a0;
+      color: #fff;
+      border: none;
+      border-radius: 4px;
+      font-size: 1rem;
+      cursor: pointer;
+    }
+    button:disabled { background: #444; cursor: default; }
+    #charts { display: flex; gap: 12px; }
+    canvas.chart {
+      background: #1a1a1a;
+      border: 1px solid #333;
+    }
+    #status { font-size: 0.8rem; color: #888; }
+  </style>
+</head>
+<body>
+  <h1>HEARTBEAT rPPG</h1>
+
+  <div id="video-wrap">
+    <video id="cam" autoplay playsinline muted></video>
+    <canvas id="overlay" width="640" height="480"></canvas>
+  </div>
+
+  <div id="controls">
+    <button id="btn-start">Start</button>
+    <button id="btn-stop" disabled>Stop</button>
+    <div id="bpm-display">--</div>
+  </div>
+
+  <div id="charts">
+    <canvas id="waveform-canvas" class="chart" width="380" height="100"></canvas>
+    <canvas id="spectrum-canvas" class="chart" width="380" height="100"></canvas>
+  </div>
+
+  <div id="status">Ready</div>
+
+  <script src="app.js"></script>
+</body>
+</html>

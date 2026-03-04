@@ -4,6 +4,10 @@
 
 ## システム全体像
 
+2つの実行モードがあり、どちらも同じ顔検出・rPPGパイプラインを共有します。
+
+### パターン1 — デスクトップアプリ（Linux/X11）
+
 ```mermaid
 graph TD
     subgraph ホスト
@@ -32,6 +36,38 @@ graph TD
     RENDERER -->|imshow / X11| X11
 ```
 
+### パターン3 — Webアプリ（OS問わず）
+
+```mermaid
+graph TD
+    subgraph ブラウザ
+        CAM_JS["getUserMedia\nカメラキャプチャ"]
+        CANVAS["Canvas\nオーバーレイ描画"]
+        JS["app.js\nWebSocketクライアント"]
+    end
+
+    subgraph Dockerコンテナ ["Dockerコンテナ — ポート8080"]
+        subgraph heartbeat_web["heartbeat_web (main_web.cc)"]
+            HTTP["HttpServer\nBoost.Beast"]
+            subgraph ws_session["WebSocketSession（タブごと）"]
+                FLD2["FaceLandmarkDetector"]
+                subgraph pipeline2["RppgPipeline"]
+                    CHROM2["ChromAlgorithm"]
+                    ROI2["CheekRoiExtractor"]
+                    BUF2["SignalBuffer"]
+                end
+            end
+        end
+    end
+
+    CAM_JS -->|JPEGバイナリ| JS
+    JS -->|WebSocketバイナリ| HTTP
+    HTTP --> ws_session
+    ws_session -->|JSONレスポンス| HTTP
+    HTTP -->|WebSocketテキスト| JS
+    JS --> CANVAS
+```
+
 ---
 
 ## メインループ（`main.cc`）
@@ -57,6 +93,31 @@ flowchart TD
     QUIT -- Yes --> DONE
     QUIT -- No --> LOOP
 ```
+
+---
+
+## WebSocketプロトコル
+
+Webアプリは `ws://host:8080/ws` のWebSocket接続1本で通信します。
+
+### クライアント → サーバー
+
+`getUserMedia` でキャプチャしたJPEGエンコード画像を最大15fpsでバイナリフレームとして送信します。
+クライアントはリクエスト/レスポンス方式（サーバーの返答を待ってから次フレームを送信）を採用し、バックプレッシャーを防ぎます。
+
+### サーバー → クライアント
+
+以下のフィールドを持つJSONオブジェクトをテキストフレームで返します。
+
+| フィールド | 型 | 説明 |
+|-----------|-----|------|
+| `bpm` | `number` | 現在のBPM推定値（計測中は `0`） |
+| `measuring` | `bool` | 信号が十分に蓄積するまで `true` |
+| `landmarks` | `Array<{x,y}>` | 468個の正規化顔ランドマーク座標 |
+| `rois` | `Array<{x,y,w,h}>` | 頬ROI矩形（0〜1に正規化） |
+| `waveform` | `number[]` | DC除去済み緑チャンネル波形 |
+| `spectrum` | `number[]` | 片側パワースペクトル（\|DFT\|²） |
+| `spectrum_n` | `number` | スペクトル計算に使ったサンプル数（Hz軸の計算に必要） |
 
 ---
 
@@ -172,6 +233,30 @@ rPPG処理パイプライン全体を統括します。`IRppgAlgorithm` を依�
 | `snapshot()` | `vector<RgbSample>` | 最古→最新の順でコピーを返す |
 | `size()` | `int` | 現在のサンプル数 |
 | `clear()` | `void` | バッファをリセット |
+
+---
+
+### `heartbeat::HttpServer`
+
+**ファイル:** `src/server/http_server.h`, `http_server.cc`
+
+Boost.BeastによるAsync HTTP + WebSocketサーバー。`web_root/` から静的ファイルを配信し、`/ws` パスのリクエストをWebSocketにアップグレードします。
+
+| クラス | 役割 |
+|--------|------|
+| `Listener` | TCP接続を受け付け、`HttpSession` にディスパッチ |
+| `HttpSession` | 静的ファイル配信（GET）またはWebSocketへのアップグレード |
+| `WebSocketSession` | タブごとに生成。`FaceLandmarkDetector` + `RppgPipeline` を所有し、JPEGデコード→rPPG処理→JSONレスポンスを実行 |
+
+| 設定フィールド | デフォルト | 説明 |
+|---|---|---|
+| `host` | `"0.0.0.0"` | バインドアドレス |
+| `port` | `8080` | リッスンポート |
+| `web_root` | `"web"` | 静的ファイルディレクトリ |
+| `model_path` | `"models/face_landmarker.task"` | MediaPipeモデルパス |
+| `fps` | `15.0` | クライアントのフレームレート目標値 |
+| `buffer_seconds` | `10.0` | rPPG信号バッファ長（秒） |
+| `thread_count` | `2` | io_contextスレッドプールサイズ |
 
 ---
 
@@ -332,12 +417,22 @@ flowchart LR
 ```mermaid
 graph TD
     APP["//heartbeat:heartbeat_app\nmain.cc"]
+    WEB["//heartbeat:heartbeat_web\nmain_web.cc"]
+
     APP --> CAM["//heartbeat/camera"]
     APP --> FACE["//heartbeat/face"]
     APP --> REN["//heartbeat/renderer"]
     APP --> PIPE["//heartbeat/rppg:rppg_pipeline"]
     APP --> CHROM_T["//heartbeat/rppg:chrom_algorithm"]
     APP --> ABSL["@com_google_absl\nflags · log"]
+
+    WEB --> SRV["//heartbeat/server:http_server"]
+    WEB --> ABSL
+    SRV --> FACE
+    SRV --> PIPE
+    SRV --> CHROM_T
+    SRV --> BEAST["@boost//:beast"]
+    SRV --> JSON["@nlohmann_json//:json"]
 
     PIPE --> ROI_T["//heartbeat/rppg:cheek_roi_extractor"]
     PIPE --> IALGO["//heartbeat/rppg:i_rppg_algorithm"]
@@ -376,6 +471,8 @@ graph TD
 
 ## Docker構成
 
+### デスクトップアプリ（`dev` サービス）
+
 ```mermaid
 graph TD
     subgraph ホストファイルシステム
@@ -401,4 +498,36 @@ graph TD
     XSOCK    -. "X11ソケット"        .-> XSOCK
     BCACHE   -. "ボリューム"         .-> BCACHE
     SYMLINK --> BINARY
+```
+
+### Webアプリ（`web` サービス）
+
+```mermaid
+graph TD
+    subgraph ホストファイルシステム
+        SRC2["./src"]
+        WEB2["./web"]
+        SCRIPTS2["./scripts"]
+    end
+
+    subgraph Dockerボリューム
+        BCACHE2["bazel-cache\n/root/.cache/bazel"]
+    end
+
+    subgraph コンテナ /opt/mediapipe
+        SYMLINK2["heartbeat ⟶ /app/src"]
+        WEBSYM["web ⟶ /app/web"]
+        MODELS2["models/\nface_landmarker.task"]
+        BINARY2["bazel-bin/heartbeat/\nheartbeat_web\n:8080"]
+    end
+
+    HOST["ホストのブラウザ\nlocalhost:8080"]
+
+    SRC2     -. "ボリュームマウント" .-> SYMLINK2
+    WEB2     -. "ボリュームマウント" .-> WEBSYM
+    SCRIPTS2 -. "ボリュームマウント" .-> SCRIPTS3["/app/scripts"]
+    BCACHE2  -. "ボリューム"         .-> BCACHE2
+    SYMLINK2 --> BINARY2
+    WEBSYM --> BINARY2
+    HOST <-->|"HTTP / WebSocket\nポート8080"| BINARY2
 ```

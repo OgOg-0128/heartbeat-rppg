@@ -8,11 +8,11 @@
 heartbeat/
 ├── README.md                      # プロジェクト概要・クイックスタート（英語）
 ├── README_JP.md                   # プロジェクト概要・クイックスタート（日本語）
-├── docker-compose.yml
+├── docker-compose.yml             # dev / test / web サービス定義
 ├── .gitignore
 │
 ├── docker/
-│   ├── Dockerfile                 # 開発コンテナ定義
+│   ├── Dockerfile                 # 共通コンテナイメージ（arm64 + amd64対応）
 │   └── entrypoint.sh              # コンテナ起動時の初期化スクリプト
 │
 ├── docs/
@@ -27,14 +27,20 @@ heartbeat/
 │   └── face_landmarker.task       # MediaPipeモデル（.gitignore対象）
 │
 ├── scripts/
-│   ├── build.sh                   # CPUビルド
-│   ├── build_gpu.sh               # GPUビルド
-│   ├── run.sh                     # CPUビルド＆実行
-│   └── run_gpu.sh                 # GPUビルド＆実行
+│   ├── build.sh                   # CPUビルド（デスクトップ）
+│   ├── build_gpu.sh               # GPUビルド（デスクトップ）
+│   ├── run.sh                     # CPUビルド＆実行（デスクトップ）
+│   ├── run_gpu.sh                 # GPUビルド＆実行（デスクトップ）
+│   └── run_web.sh                 # Webサーバーのビルド＆起動
+│
+├── web/                           # ブラウザ側アセット（Webアプリ）
+│   ├── index.html                 # シングルページUI
+│   └── app.js                     # WebSocketクライアント・Canvas描画
 │
 └── src/                           # C++ソースコード（Bazelパッケージ）
-    ├── BUILD                      # heartbeat_appバイナリターゲット
-    ├── main.cc                    # エントリポイント・メインループ
+    ├── BUILD                      # heartbeat_app + heartbeat_web バイナリターゲット
+    ├── main.cc                    # デスクトップアプリのエントリポイント・メインループ
+    ├── main_web.cc                # Webサーバーのエントリポイント
     ├── camera/
     │   ├── BUILD
     │   ├── camera.h
@@ -47,6 +53,10 @@ heartbeat/
     │   ├── BUILD
     │   ├── renderer.h
     │   └── renderer.cc            # OpenCV GUIオーバーレイ
+    ├── server/
+    │   ├── BUILD
+    │   ├── http_server.h          # ServerConfig + HttpServer 宣言
+    │   └── http_server.cc         # Boost.Beast HTTP + WebSocketサーバー
     ├── signal/
     │   ├── BUILD
     │   ├── rgb_sample.h           # プラットフォーム非依存のRGBデータ型
@@ -74,24 +84,43 @@ heartbeat/
 
 - Docker Engine 20.10以降
 - Docker Compose v2.0以降
-- X11ディスプレイ環境（Linux）
 
 ### Dockerイメージのビルド
 
 ```bash
-docker compose build
+docker compose build web   # または: docker compose build dev
 ```
 
-`docker compose run` の初回実行時に自動的にビルドされます。
+`docker compose up` / `docker compose run` の初回実行時に自動的にビルドされます。
+同一イメージが `dev`・`test`・`web` の全サービスで共有されます。
 
-### アプリのビルド
+### Webアプリ
+
+```bash
+# ビルド＆起動（初回は20〜40分かかります）
+docker compose up web
+
+# 停止
+docker compose down web
+```
+
+ブラウザで **http://localhost:8080** を開きます。
+
+ビルド成功時のバイナリパス（コンテナ内）：
+```
+/opt/mediapipe/bazel-bin/heartbeat/heartbeat_web
+```
+
+### デスクトップアプリ（Linuxのみ）
 
 ```bash
 # CPUモード
-docker compose run --rm dev /app/scripts/build.sh
+docker compose run --rm dev /app/scripts/build.sh    # ビルドのみ
+docker compose run --rm dev /app/scripts/run.sh      # ビルド＆実行
 
 # GPUモード
 docker compose run --rm dev /app/scripts/build_gpu.sh
+docker compose run --rm dev /app/scripts/run_gpu.sh
 ```
 
 ビルド成功時のバイナリパス（コンテナ内）：
@@ -99,16 +128,28 @@ docker compose run --rm dev /app/scripts/build_gpu.sh
 /opt/mediapipe/bazel-bin/heartbeat/heartbeat_app
 ```
 
-### ビルド＆実行（一括）
-
-```bash
-docker compose run --rm dev /app/scripts/run.sh       # CPU
-docker compose run --rm dev /app/scripts/run_gpu.sh   # GPU
-```
-
 ---
 
 ## 開発ワークフロー
+
+### Webアプリ
+
+```mermaid
+flowchart LR
+    EDIT_SRC["src/** または\nweb/** を編集"] --> RESTART["docker compose\nrestart web"]
+    RESTART --> RELOAD["ブラウザをリロード"]
+    RELOAD --> EDIT_SRC
+```
+
+`./src`・`./web`・`./scripts` はバインドマウントされています。
+C++の変更はコンテナ再起動時にBazelが差分コンパイルします。`web/` の変更（HTML/JS）は再起動なしに即座に反映されます。
+
+```bash
+# C++変更後の再ビルド
+docker compose restart web
+```
+
+### デスクトップアプリ
 
 ```mermaid
 flowchart LR
@@ -116,8 +157,6 @@ flowchart LR
     REBUILD --> RUN["実行・確認\nGUIウィンドウ"]
     RUN --> EDIT
 ```
-
-`./src` はコンテナ内の `/app/src` にバインドマウントされているため、ホスト側でのコード変更がイメージの再ビルドなしに即座に反映されます。
 
 ```bash
 # インタラクティブシェルで起動
@@ -236,6 +275,22 @@ FFTWなどのFFTライブラリをMediaPipeのBazelワークスペースに追�
 ---
 
 ## トラブルシューティング（開発向け）
+
+### Webアプリ: ブラウザから接続できない
+
+コンテナの状態とポートマッピングを確認してください。
+
+```bash
+docker compose ps
+docker compose logs web | tail -20
+```
+
+コンテナが終了している場合は、ログでビルドエラーを確認してください。
+
+### Webアプリ: カメラが使えない
+
+- ブラウザのアドレスバーのカメラアイコンから許可してください。
+- ページは `http://localhost` または `https://` で配信されている必要があります（任意のHTTPオリジンではカメラアクセスがブロックされます）。
 
 ### `No such target '//heartbeat:...'`
 

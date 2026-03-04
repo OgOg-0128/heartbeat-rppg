@@ -4,6 +4,10 @@
 
 ## System Overview
 
+Two run modes are available. Both share the same face detection and rPPG pipeline.
+
+### Pattern 1 — Desktop App (Linux/X11)
+
 ```mermaid
 graph TD
     subgraph Host
@@ -32,6 +36,38 @@ graph TD
     RENDERER -->|imshow / X11| X11
 ```
 
+### Pattern 3 — Web App (any OS)
+
+```mermaid
+graph TD
+    subgraph Browser
+        CAM_JS["getUserMedia\ncamera capture"]
+        CANVAS["Canvas\noverlay rendering"]
+        JS["app.js\nWebSocket client"]
+    end
+
+    subgraph Docker Container ["Docker Container — port 8080"]
+        subgraph heartbeat_web["heartbeat_web (main_web.cc)"]
+            HTTP["HttpServer\nBoost.Beast"]
+            subgraph ws_session["WebSocketSession (per tab)"]
+                FLD2["FaceLandmarkDetector"]
+                subgraph pipeline2["RppgPipeline"]
+                    CHROM2["ChromAlgorithm"]
+                    ROI2["CheekRoiExtractor"]
+                    BUF2["SignalBuffer"]
+                end
+            end
+        end
+    end
+
+    CAM_JS -->|JPEG binary| JS
+    JS -->|WebSocket binary| HTTP
+    HTTP --> ws_session
+    ws_session -->|JSON response| HTTP
+    HTTP -->|WebSocket text| JS
+    JS --> CANVAS
+```
+
 ---
 
 ## Main Loop (`main.cc`)
@@ -57,6 +93,31 @@ flowchart TD
     QUIT -- Yes --> DONE
     QUIT -- No --> LOOP
 ```
+
+---
+
+## WebSocket Protocol
+
+The web app communicates via a single WebSocket connection at `ws://host:8080/ws`.
+
+### Client → Server
+
+Binary frames containing a JPEG-encoded image captured from `getUserMedia` at up to 15 fps.
+The client uses a request/response pattern — it waits for the server reply before sending the next frame, preventing backpressure.
+
+### Server → Client
+
+Text frames containing a JSON object:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `bpm` | `number` | Current BPM estimate (`0` while measuring) |
+| `measuring` | `bool` | `true` until enough signal is accumulated |
+| `landmarks` | `Array<{x,y}>` | 468 normalized face landmark positions |
+| `rois` | `Array<{x,y,w,h}>` | Cheek ROI rectangles (normalized 0–1) |
+| `waveform` | `number[]` | DC-removed green-channel waveform |
+| `spectrum` | `number[]` | One-sided power spectrum (|DFT|²) |
+| `spectrum_n` | `number` | Sample count used for spectrum (for Hz axis) |
 
 ---
 
@@ -172,6 +233,30 @@ Thread-safe circular buffer that retains the most recent N `RgbSample` values. P
 | `snapshot()` | `vector<RgbSample>` | Returns oldest-to-newest copy |
 | `size()` | `int` | Current number of samples |
 | `clear()` | `void` | Resets the buffer |
+
+---
+
+### `heartbeat::HttpServer`
+
+**Files:** `src/server/http_server.h`, `http_server.cc`
+
+Async HTTP + WebSocket server built on Boost.Beast. Serves static files from `web_root/` and upgrades `/ws` paths to WebSocket.
+
+| Class | Role |
+|-------|------|
+| `Listener` | Accepts TCP connections and dispatches to `HttpSession` |
+| `HttpSession` | Serves static files (GET) or upgrades to WebSocket |
+| `WebSocketSession` | One per browser tab — owns `FaceLandmarkDetector` + `RppgPipeline`; decodes JPEG, runs rPPG, replies with JSON |
+
+| Config field | Default | Description |
+|---|---|---|
+| `host` | `"0.0.0.0"` | Bind address |
+| `port` | `8080` | Listen port |
+| `web_root` | `"web"` | Static file directory |
+| `model_path` | `"models/face_landmarker.task"` | MediaPipe model |
+| `fps` | `15.0` | Expected client frame rate |
+| `buffer_seconds` | `10.0` | rPPG signal buffer length |
+| `thread_count` | `2` | io_context thread pool size |
 
 ---
 
@@ -332,12 +417,22 @@ flowchart LR
 ```mermaid
 graph TD
     APP["//heartbeat:heartbeat_app\nmain.cc"]
+    WEB["//heartbeat:heartbeat_web\nmain_web.cc"]
+
     APP --> CAM["//heartbeat/camera"]
     APP --> FACE["//heartbeat/face"]
     APP --> REN["//heartbeat/renderer"]
     APP --> PIPE["//heartbeat/rppg:rppg_pipeline"]
     APP --> CHROM_T["//heartbeat/rppg:chrom_algorithm"]
     APP --> ABSL["@com_google_absl\nflags · log"]
+
+    WEB --> SRV["//heartbeat/server:http_server"]
+    WEB --> ABSL
+    SRV --> FACE
+    SRV --> PIPE
+    SRV --> CHROM_T
+    SRV --> BEAST["@boost//:beast"]
+    SRV --> JSON["@nlohmann_json//:json"]
 
     PIPE --> ROI_T["//heartbeat/rppg:cheek_roi_extractor"]
     PIPE --> IALGO["//heartbeat/rppg:i_rppg_algorithm"]
@@ -376,6 +471,8 @@ graph TD
 
 ## Docker Architecture
 
+### Desktop App (`dev` service)
+
 ```mermaid
 graph TD
     subgraph Host filesystem
@@ -401,4 +498,36 @@ graph TD
     XSOCK    -. "X11 socket"   .-> XSOCK
     BCACHE   -. "volume"       .-> BCACHE
     SYMLINK --> BINARY
+```
+
+### Web App (`web` service)
+
+```mermaid
+graph TD
+    subgraph Host filesystem
+        SRC2["./src"]
+        WEB2["./web"]
+        SCRIPTS2["./scripts"]
+    end
+
+    subgraph Docker Volume
+        BCACHE2["bazel-cache\n/root/.cache/bazel"]
+    end
+
+    subgraph Container /opt/mediapipe
+        SYMLINK2["heartbeat ⟶ /app/src"]
+        WEBSYM["web ⟶ /app/web"]
+        MODELS2["models/\nface_landmarker.task"]
+        BINARY2["bazel-bin/heartbeat/\nheartbeat_web\n:8080"]
+    end
+
+    HOST["Host Browser\nlocalhost:8080"]
+
+    SRC2     -. "volume mount" .-> SYMLINK2
+    WEB2     -. "volume mount" .-> WEBSYM
+    SCRIPTS2 -. "volume mount" .-> SCRIPTS3["/app/scripts"]
+    BCACHE2  -. "volume"       .-> BCACHE2
+    SYMLINK2 --> BINARY2
+    WEBSYM --> BINARY2
+    HOST <-->|"HTTP / WebSocket\nport 8080"| BINARY2
 ```

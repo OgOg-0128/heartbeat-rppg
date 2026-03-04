@@ -7,8 +7,15 @@ Webカメラの映像から微細な皮膚色変化を解析し、リアルタ�
 
 ```mermaid
 graph LR
-    CAM[📷 カメラ] --> APP[heartbeat_app]
-    APP --> WIN[🖥️ GUIウィンドウ\nBPM表示]
+    subgraph "パターン1 — デスクトップアプリ（Linux）"
+        CAM[📷 V4L2カメラ] --> APP[heartbeat_app]
+        APP --> WIN[🖥️ X11ウィンドウ]
+    end
+
+    subgraph "パターン3 — Webアプリ（OS問わず）"
+        BR[🌐 ブラウザ] -->|JPEGフレーム / WebSocket| SRV[heartbeat_web]
+        SRV -->|JSON BPM + ランドマーク| BR
+    end
 ```
 
 > English documentation → [README.md](README.md)
@@ -16,12 +23,22 @@ graph LR
 ## 特徴
 
 - **非接触で心拍数を計測** — ウェアラブルセンサー不要
-- **リアルタイム表示** — ランドマーク・頬ROI・BPMテキストをカメラフレームレートで描画
+- **リアルタイム表示** — ランドマーク・頬ROI・波形・スペクトルを描画
 - **CHROMアルゴリズム** — クロミナンスベースのrPPG（de Haan & Jeanne, 2013）、照明変動に頑健
-- **CPUとGPUに対応** — コマンドラインフラグで切替
+- **2つの実行モード** — デスクトップアプリ（Linux/X11）とWebアプリ（OS問わず）
 - **Docker環境** — Bazelキャッシュを永続化した再現性の高いビルド環境
 
 ## 動作要件
+
+### Webアプリモード（パターン3）— macOS / Windows 推奨
+
+| 項目 | 要件 |
+|------|------|
+| OS | 任意（macOS・Linux・Windows） |
+| Docker | Engine 20.10以降・Docker Compose v2.0以降 |
+| ブラウザ | Chrome・Firefox・Safari・Edge（WebRTC対応） |
+
+### デスクトップアプリモード（パターン1）— Linuxのみ
 
 | 項目 | 要件 |
 |------|------|
@@ -33,15 +50,30 @@ graph LR
 
 ## クイックスタート
 
+### Webアプリ（OS問わず）
+
 ```bash
 # 1. リポジトリをクローン
 git clone <repository-url>
 cd heartbeat
 
-# 2. DockerがX11サーバーに接続できるよう許可
+# 2. Webサーバーを起動（初回はコンパイルに20〜40分かかります）
+docker compose up web
+
+# 3. ブラウザを開く
+open http://localhost:8080   # macOS
+# 他のOSでは http://localhost:8080 をブラウザで開く
+
+# 4. 「Start」をクリックしてカメラを許可 → 約10秒後にBPMが表示されます
+```
+
+### デスクトップアプリ（Linuxのみ）
+
+```bash
+# 1. DockerがX11サーバーに接続できるよう許可
 xhost +local:docker
 
-# 3. ビルド＆実行（初回はMediaPipeのコンパイルに30〜60分かかります）
+# 2. ビルド＆実行（初回はMediaPipeのコンパイルに30〜60分かかります）
 docker compose run --rm dev /app/scripts/run.sh
 ```
 
@@ -49,7 +81,29 @@ docker compose run --rm dev /app/scripts/run.sh
 
 ## 使い方
 
-### 実行（ビルド＋起動）
+### Webアプリ（`heartbeat_web`）
+
+```bash
+# 起動（初回はビルドが実行されます）
+docker compose up web
+
+# 停止
+docker compose down web
+```
+
+**http://localhost:8080** を開き、「Start」をクリックしてカメラを許可してください。
+約10秒の計測後にBPMが表示されます。
+
+#### Webアプリ CLIフラグ
+
+| フラグ | 型 | デフォルト値 | 説明 |
+|--------|-----|-------------|------|
+| `--port` | `uint16` | `8080` | HTTP/WebSocketポート番号 |
+| `--web_root` | `string` | `web` | 静的ファイルディレクトリ |
+| `--model_path` | `string` | `models/face_landmarker.task` | 顔ランドマークモデルのパス |
+| `--threads` | `int` | `2` | IOスレッド数 |
+
+### デスクトップアプリ（`heartbeat_app`）
 
 ```bash
 # CPUモード（デフォルト）
@@ -59,34 +113,7 @@ docker compose run --rm dev /app/scripts/run.sh
 docker compose run --rm dev /app/scripts/run_gpu.sh
 ```
 
-### ビルドのみ
-
-```bash
-docker compose run --rm dev /app/scripts/build.sh      # CPU
-docker compose run --rm dev /app/scripts/build_gpu.sh  # GPU
-```
-
-### インタラクティブシェル
-
-```bash
-docker compose run --rm dev bash
-# コンテナ内
-/app/scripts/run.sh
-```
-
-### フラグのカスタマイズ
-
-コンテナ内でBazelを直接実行することで引数を変更できます。
-
-```bash
-bazel run -c opt --define MEDIAPIPE_DISABLE_GPU=1 //heartbeat:heartbeat_app -- \
-    --device_id=0   \
-    --width=1280    \
-    --height=720    \
-    --model_path=/opt/mediapipe/models/face_landmarker.task
-```
-
-### CLIフラグ一覧
+#### デスクトップアプリ CLIフラグ
 
 | フラグ | 型 | デフォルト値 | 説明 |
 |--------|-----|-------------|------|
@@ -109,7 +136,19 @@ bazel run -c opt --define MEDIAPIPE_DISABLE_GPU=1 //heartbeat:heartbeat_app -- \
 
 ## トラブルシューティング
 
-**カメラが開けない**
+**ブラウザから `localhost:8080` に接続できない**
+- `docker compose ps` でコンテナが実行中か確認してください。
+- 停止していた場合は `docker compose up web` で再起動してください。
+
+**ブラウザでカメラの許可が求められない / 拒否される**
+- アドレスバーのカメラアイコンをクリックして許可してください。
+- macOSの場合はシステム設定 → プライバシーとセキュリティ → カメラ でブラウザを許可してください。
+
+**Webアプリで「--」が長時間表示される**
+- 顔をカメラにはっきり映してください。照明を明るくしてください。
+- 最初のBPM値が表示されるまで約 **10秒** かかります。
+
+**カメラが開けない（デスクトップアプリ）**
 ```
 Failed to open camera (device_id=0)
 ```
@@ -117,17 +156,12 @@ Failed to open camera (device_id=0)
 - 他のアプリがカメラを使用していないか確認してください。
 - `docker-compose.yml` の `devices` セクションを確認してください。
 
-**ウィンドウが表示されない**
+**ウィンドウが表示されない（デスクトップアプリ）**
 ```
 error: cannot connect to X server
 ```
 - `echo $DISPLAY` で環境変数を確認してください（通常は `:0`）。
 - `xhost +local:docker` を実行してから再度試してください。
-
-**「Measuring...」が長時間続く**
-- 顔をカメラに向けてください。
-- 照明を明るくしてください（暗い環境では精度が低下します）。
-- 起動後約 **2秒** でデータが蓄積し始め、最初のBPM値が表示されます。
 
 ## ライセンス
 
@@ -137,6 +171,8 @@ error: cannot connect to X server
 - [MediaPipe](https://github.com/google-ai-edge/mediapipe) — Apache 2.0
 - [OpenCV](https://opencv.org/) — Apache 2.0
 - [Abseil-C++](https://abseil.io/) — Apache 2.0
+- [Boost.Beast](https://www.boost.org/doc/libs/release/libs/beast/) — BSL-1.0
+- [nlohmann/json](https://github.com/nlohmann/json) — MIT
 
 ## 参考文献
 

@@ -8,11 +8,11 @@
 heartbeat/
 ├── README.md                      # Project overview & quick start (EN)
 ├── README_JP.md                   # Project overview & quick start (JP)
-├── docker-compose.yml
+├── docker-compose.yml             # dev / test / web services
 ├── .gitignore
 │
 ├── docker/
-│   ├── Dockerfile                 # Dev container definition
+│   ├── Dockerfile                 # Shared container image (arm64 + amd64)
 │   └── entrypoint.sh              # Container startup initialization
 │
 ├── docs/
@@ -27,14 +27,20 @@ heartbeat/
 │   └── face_landmarker.task       # MediaPipe model (git-ignored)
 │
 ├── scripts/
-│   ├── build.sh                   # CPU build
-│   ├── build_gpu.sh               # GPU build
-│   ├── run.sh                     # CPU build + run
-│   └── run_gpu.sh                 # GPU build + run
+│   ├── build.sh                   # CPU build (desktop)
+│   ├── build_gpu.sh               # GPU build (desktop)
+│   ├── run.sh                     # CPU build + run (desktop)
+│   ├── run_gpu.sh                 # GPU build + run (desktop)
+│   └── run_web.sh                 # Build + run web server
+│
+├── web/                           # Browser-side assets (web app)
+│   ├── index.html                 # Single-page UI
+│   └── app.js                     # WebSocket client + Canvas rendering
 │
 └── src/                           # C++ source (Bazel packages)
-    ├── BUILD                      # heartbeat_app binary target
-    ├── main.cc                    # Entry point & main loop
+    ├── BUILD                      # heartbeat_app + heartbeat_web binary targets
+    ├── main.cc                    # Desktop entry point & main loop
+    ├── main_web.cc                # Web server entry point
     ├── camera/
     │   ├── BUILD
     │   ├── camera.h
@@ -47,6 +53,10 @@ heartbeat/
     │   ├── BUILD
     │   ├── renderer.h
     │   └── renderer.cc            # OpenCV GUI overlay
+    ├── server/
+    │   ├── BUILD
+    │   ├── http_server.h          # ServerConfig + HttpServer declaration
+    │   └── http_server.cc         # Boost.Beast HTTP + WebSocket server
     ├── signal/
     │   ├── BUILD
     │   ├── rgb_sample.h           # Platform-independent RGB data type
@@ -74,24 +84,43 @@ heartbeat/
 
 - Docker Engine 20.10+
 - Docker Compose v2.0+
-- Linux with an X11 display
 
 ### Build the Docker image
 
 ```bash
-docker compose build
+docker compose build web   # or: docker compose build dev
 ```
 
-The image is also built automatically on the first `docker compose run`.
+The image is built automatically on the first `docker compose up` / `docker compose run`.
+The same image is shared by all three services (`dev`, `test`, `web`).
 
-### Build the application
+### Web App
+
+```bash
+# Build + run (first run: 20–40 min)
+docker compose up web
+
+# Stop
+docker compose down web
+```
+
+Open **http://localhost:8080** in a browser.
+
+Output binary (inside the container):
+```
+/opt/mediapipe/bazel-bin/heartbeat/heartbeat_web
+```
+
+### Desktop App (Linux only)
 
 ```bash
 # CPU mode
-docker compose run --rm dev /app/scripts/build.sh
+docker compose run --rm dev /app/scripts/build.sh    # build only
+docker compose run --rm dev /app/scripts/run.sh      # build + run
 
 # GPU mode
 docker compose run --rm dev /app/scripts/build_gpu.sh
+docker compose run --rm dev /app/scripts/run_gpu.sh
 ```
 
 Output binary (inside the container):
@@ -99,16 +128,27 @@ Output binary (inside the container):
 /opt/mediapipe/bazel-bin/heartbeat/heartbeat_app
 ```
 
-### Build and run
-
-```bash
-docker compose run --rm dev /app/scripts/run.sh       # CPU
-docker compose run --rm dev /app/scripts/run_gpu.sh   # GPU
-```
-
 ---
 
 ## Development Workflow
+
+### Web App
+
+```mermaid
+flowchart LR
+    EDIT_SRC["Edit src/**\nor web/**"] --> RESTART["docker compose\nrestart web"]
+    RESTART --> RELOAD["Reload browser"]
+    RELOAD --> EDIT_SRC
+```
+
+`./src`, `./web`, and `./scripts` are bind-mounted, so C++ source changes trigger a Bazel recompile on container restart. Browser asset changes (`web/`) are served immediately without restart.
+
+```bash
+# Rebuild after C++ changes
+docker compose restart web
+```
+
+### Desktop App
 
 ```mermaid
 flowchart LR
@@ -116,8 +156,6 @@ flowchart LR
     REBUILD --> RUN["Run & verify\nGUI window"]
     RUN --> EDIT
 ```
-
-Because `./src` is bind-mounted into the container, changes made on the host are immediately visible without rebuilding the image.
 
 ```bash
 # Open an interactive shell
@@ -236,6 +274,22 @@ Adding a third-party FFT library to the MediaPipe Bazel workspace requires non-t
 ---
 
 ## Troubleshooting
+
+### Web app: browser cannot connect to `localhost:8080`
+
+Check the container is running and the port is mapped:
+
+```bash
+docker compose ps
+docker compose logs web | tail -20
+```
+
+If the container exited, check for build errors in the log.
+
+### Web app: camera permission denied
+
+- Click the camera icon in the browser address bar and allow access.
+- The page must be served over `http://localhost` or `https://` — camera access is blocked on arbitrary HTTP origins.
 
 ### `No such target '//heartbeat:...'`
 

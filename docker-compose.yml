@@ -35,5 +35,21 @@ services:
           //heartbeat/tests:all --test_output=all
       "
 
+  # Web app service — browser handles camera; C++ server handles rPPG.
+  # No camera device or X11 display required. Just: docker compose up web
+  web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    volumes:
+      - ./src:/app/src:cached
+      - ./web:/app/web:cached
+      - ./scripts:/app/scripts:cached
+      - bazel-cache:/root/.cache/bazel
+    ports:
+      - "8080:8080"
+    working_dir: /opt/mediapipe
+    command: bash /app/scripts/run_web.sh
+
 volumes:
   bazel-cache:
