@@ -1,0 +1,39 @@
+services:
+  # Interactive development service — requires camera and X11 display.
+  dev:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    volumes:
+      - ./src:/app/src:cached
+      - ./scripts:/app/scripts:cached
+      - bazel-cache:/root/.cache/bazel
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    devices:
+      - /dev/video0:/dev/video0
+    environment:
+      - DISPLAY=${DISPLAY}
+    network_mode: host
+    working_dir: /opt/mediapipe
+    tty: true
+    stdin_open: true
+
+  # Headless test service — no camera or display required.
+  # Used by CI (GitHub Actions) to run unit tests.
+  test:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    volumes:
+      - ./src:/app/src:cached
+      - bazel-cache:/root/.cache/bazel
+    working_dir: /opt/mediapipe
+    command: >
+      bash -c "
+        ln -sf /app/src heartbeat 2>/dev/null || true &&
+        bazel test -c opt --define MEDIAPIPE_DISABLE_GPU=1
+          //heartbeat/tests:all --test_output=all
+      "
+
+volumes:
+  bazel-cache:

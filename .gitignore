@@ -1,0 +1,50 @@
+# Claude Code project files
+.claude/
+
+# Bazel build outputs
+bazel-*
+
+# Container-internal symlinks (created by entrypoint.sh)
+src/models
+src/src
+
+# Compiled object files
+*.o
+*.a
+*.so
+
+# Build directories
+build/
+.cache/
+
+# MediaPipe model files (downloaded at Docker build time)
+models/*.task
+models/*.tflite
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.project
+.classpath
+*.sublime-project
+*.sublime-workspace
+
+# Python (used by MediaPipe / Bazel toolchains)
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Logs
+*.log
